@@ -164,6 +164,7 @@ fn op_trust(outer: &Value) -> Result<Object, Reason> {
     Ok(obj(alloc::vec![
         ("instance", Value::from(t.nomination.instance_id.as_str())),
         ("sealer", Value::from(t.nomination.sealer_kid.as_str())),
+        ("nominated_at", int(t.nomination.iat)),
         ("issued_at", int(t.catalog.issued_at)),
         ("keys", Value::Array(keys)),
         ("logs", Value::Array(logs)),

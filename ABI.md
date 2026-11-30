@@ -50,7 +50,7 @@ FORMATS.md describes the documents.
 
 | `op` | Reads | Answer when `ok` |
 |---|---|---|
-| `trust` | `trust` | `instance`, `sealer`, `issued_at`, `keys` (`kid`, `slot`, `alg`), `logs`, `verifiers`, `revoked`, `registries`, `dimensions` |
+| `trust` | `trust` | `instance`, `sealer`, `nominated_at` (the nomination’s `iat`), `issued_at`, `keys` (`kid`, `slot`, `alg`), `logs`, `verifiers`, `revoked`, `registries`, `dimensions` |
 | `proof` | `envelope`, `proof`, `key` (JSON strings) | `origin`, `counter`, `alg`, `backup_eligible`, `backed_up` |
 | `receipt` | `trust`, `evidence`, `expect` (optional; only `statement`, `aud`, `signer`) | `type`, `statement`, `envelope`, `dimension` (`digest`, `name`, `verifier`, `registry`, `signer`), `accepted` (`kid`, `at`), `anchor` (`log`, `index`, `origin`, `leaf_hash`), `key_record` (`log`, `index`, `origin`, `leaf_hash`, `at`, or null), `key` (the receipt's key), and the `proof` answer |
 | `app_receipt` | as `receipt`, and `holder_proof` (optional JSON string) | as `receipt`, without `key_record`, `key` and the `proof` answer |
@@ -67,7 +67,7 @@ FORMATS.md describes the documents.
 | `map_combine` | `children` (2, 4, … or 256 `{ kind, hash, count }` in key order) | `kind`, `hash`, `count` |
 | `map_root` | `trust`, `evidence` (a `{ heads, root }` string: a root and the heads leaf that lists it), `subtree` (the whole map's `{ kind, hash, count }`, from `map_subtree` or `map_combine`) | `log`, `map`, `seq`, `as_of`, `committed_by`, `anchored_by` (or null), `erased_total`, `swept_total`, `count` (the subtree's) |
 
-`trust` is `{ "master": <JWK object>, "jwks": "<string>", "catalog": "<string>", "registries": ["<string>", …] }`. Hashes in `inclusion`, `consistency`, `ledger_note` and a receipt's `anchor` and `key_record` are standard Base64 with padding, as in signed notes; a proof has at most 64 hashes. A receipt's `anchor` names the leaf with the log note's `origin` and `leaf_hash`, so a host can fetch the log's checkpoint and an inclusion proof and check them with `ledger_note` and `inclusion` without reading the receipt.
+`trust` is `{ "master": <JWK object>, "jwks": "<string>", "catalog": "<string>", "registries": ["<string>", …], "nomination_floor": <integer> }`. The optional `nomination_floor` is a non-negative safe integer in Unix seconds and gives the `iat` of the newest sealer nomination the caller knows (FORMATS.md §5.4). Every operation that reads `trust` applies it. Hashes in `inclusion`, `consistency`, `ledger_note` and a receipt's `anchor` and `key_record` are standard Base64 with padding, as in signed notes; a proof has at most 64 hashes. A receipt's `anchor` names the leaf with the log note's `origin` and `leaf_hash`, so a host can fetch the log's checkpoint and an inclusion proof and check them with `ledger_note` and `inclusion` without reading the receipt.
 
 ## Hosts
 
@@ -107,6 +107,9 @@ Reasons are only added, never renamed or reused.
 | `trust_jwks_signature` | The sealer did not sign a JWKS key. |
 | `trust_catalog` | The catalog does not have its shape. |
 | `trust_catalog_signature` | The sealer did not sign the catalog. |
+| `trust_nomination_mismatch` | The JWKS and the catalog carry different nominations. |
+| `trust_nomination_master` | The nomination names the Master key as the sealer. |
+| `trust_nomination_superseded` | The nomination’s `iat` is below the caller’s `nomination_floor`. |
 | `registry_missing` | No registry passed has the digest the dimension names. |
 | `registry_shape` | The registry does not read. |
 | `registry_not_in_catalog` | The catalog does not list the registry the dimension names. |

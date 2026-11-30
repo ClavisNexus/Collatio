@@ -120,15 +120,19 @@ const appOperate = ed25519("app-operate");
 
 const SEALER_KID = "clavis-sealer";
 const IAT = 1791747761;
+/** The nomination's `iat`, and that of the nomination that replaces `sealer` with `sealerB` a day later */
+const NOMINATED = 1791699505;
+const NOMINATED_B = NOMINATED + 86400;
+const sealerB = p256("sealer-b");
 
-function nominate(by, sealerKey, sealerKid) {
+function nominate(by, sealerKey, sealerKid, iat = NOMINATED) {
   const payload = {
     v: 1,
     purpose: "platform.sealer.nominate",
     instance_id: HOST,
     sealer_kid: sealerKid,
     sealer_public_jwk: { ...ecJwk(sealerKey), kid: sealerKid, alg: "ES256" },
-    iat: 1791699505,
+    iat,
   };
   return { payload, signature: es256(by, jcs(payload)) };
 }
@@ -233,7 +237,25 @@ const trust = (over = {}) => ({
   catalog: JSON.stringify(over.catalog ?? catalog),
   registries: (over.registries ?? [registry]).map((r) => JSON.stringify(r)),
   ...(over.master ? { master: over.master } : {}),
+  ...("floor" in over ? { nomination_floor: over.floor } : {}),
 });
+
+/** The same JWKS keys and catalog, sealed by `by` under `nomination` (FORMATS.md §5.4) */
+function resealed(by, nomination) {
+  const keys = [
+    jwksKey("sign-receipt", signReceipt, "ES256", by),
+    jwksKey("ledger-log", ledgerFp0, "EdDSA", by),
+    jwksKey("ledger-log", ledgerAnchor, "EdDSA", by),
+    jwksKey("ledger-log", ledgerStray, "EdDSA", by),
+    jwksKey("mandate-attest", mandateAttest, "ES256", by),
+    jwksKey("state-attest", stateAttest, "EdDSA", by),
+  ];
+  return { jwks: { keys, sealer: nomination }, catalog: signCatalog({ ...catalogBody, sealer: nomination }, by) };
+}
+/** The Master replaced `sealer` with `sealerB` */
+const replaced = resealed(sealerB, nominate(master, sealerB, SEALER_KID, NOMINATED_B));
+/** The Master nominated itself and signed the documents */
+const selfNominated = resealed(master, nominate(master, master, SEALER_KID));
 
 // ---------------------------------------------------------------- ledger
 
@@ -408,6 +430,7 @@ ok(
   {
     instance: HOST,
     sealer: SEALER_KID,
+    nominated_at: NOMINATED,
     issued_at: catalogBody.issued_at,
     keys: Object.values(KEYS).map((k) => ({ kid: k.kid, slot: k[`${NS}-slot`], alg: k.alg })),
     logs: catalogBody.logs,
@@ -466,6 +489,35 @@ no(
   "trust: catalog nomination by another master",
   { op: "trust", trust: trust({ catalog: signCatalog({ ...catalogBody, sealer: nominate(otherMaster, sealer, SEALER_KID) }) }) },
   "trust_nomination",
+);
+// one nomination (FORMATS.md §5.4)
+ok("trust: nomination at the floor", { op: "trust", trust: trust({ floor: NOMINATED }) }, { nominated_at: NOMINATED });
+ok("trust: nomination after the floor", { op: "trust", trust: trust({ floor: 0 }) }, { nominated_at: NOMINATED });
+no("trust: nomination before the floor", { op: "trust", trust: trust({ floor: NOMINATED + 1 }) }, "trust_nomination_superseded");
+ok(
+  "trust: the replacing nomination at its floor",
+  { op: "trust", trust: trust({ ...replaced, floor: NOMINATED_B }) },
+  { sealer: SEALER_KID, nominated_at: NOMINATED_B },
+);
+no("trust: the replaced sealer under the new floor", { op: "trust", trust: trust({ floor: NOMINATED_B }) }, "trust_nomination_superseded");
+ok("trust: the replaced sealer without a floor", { op: "trust", trust: trust() }, { nominated_at: NOMINATED });
+no("trust: jwks of the replaced sealer, catalog of the new one", { op: "trust", trust: trust({ catalog: replaced.catalog }) }, "trust_nomination_mismatch");
+no("trust: jwks of the new sealer, catalog of the replaced one", { op: "trust", trust: trust({ jwks: replaced.jwks }) }, "trust_nomination_mismatch");
+no("trust: the master nominates itself", { op: "trust", trust: trust(selfNominated) }, "trust_nomination_master");
+no("trust: the master nominates itself, under a floor", { op: "trust", trust: trust({ ...selfNominated, floor: 0 }) }, "trust_nomination_master");
+for (const [label, floor] of [
+  ["a string", String(NOMINATED)],
+  ["negative", -1],
+  ["a fraction", 1.5],
+  ["null", null],
+]) {
+  no(`trust: floor ${label}`, { op: "trust", trust: trust({ floor }) }, "input_malformed");
+}
+no("receipt: under a replaced nomination", receiptCall(holder, { trust: { floor: NOMINATED_B } }), "trust_nomination_superseded");
+no(
+  "ledger_note: under a replaced nomination",
+  { op: "ledger_note", trust: trust({ floor: NOMINATED_B }), note: ledgerReceipt(accountAnchor, 41).note },
+  "trust_nomination_superseded",
 );
 no(
   "trust: catalog log id",
@@ -1556,7 +1608,10 @@ const scenarios = [
   {
     name: "the trust chain's refusal is the answer",
     modules: [{ file: "collatio", digest: VERIFIER }],
-    calls: [{ input: hostReceipt({ trust: { master: ecJwk(otherMaster) } }), answer: { ok: false, reason: "trust_nomination" } }],
+    calls: [
+      { input: hostReceipt({ trust: { master: ecJwk(otherMaster) } }), answer: { ok: false, reason: "trust_nomination" } },
+      { input: hostReceipt({ trust: { floor: NOMINATED_B } }), answer: { ok: false, reason: "trust_nomination_superseded" } },
+    ],
   },
   {
     name: "other operations run on a listed module",

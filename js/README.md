@@ -2,7 +2,7 @@
 
 The Collatio verifier for [Clavis](https://clavis.nexus) evidence: one WebAssembly module and a JavaScript host. The module takes no imports and keeps no clock. Pass the evidence, the trust root and the time.
 
-This package ships `collatio.wasm` `sha256:0fWFXlE1JJ_yxR-HsbHOV2DdvKQbbhubdycBsIeuD0E`.
+This package ships `collatio.wasm` `sha256:fNPGudWrOk2RNwg3O1tekZ9TE_l8AV6SPGmzQc3ncGY`.
 
 ## Install
 
