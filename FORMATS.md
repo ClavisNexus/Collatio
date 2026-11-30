@@ -122,7 +122,7 @@ The current definition plus `verifier` and `registry`; 14 members:
 
 ## 5. Trust
 
-The only trust root a caller passes is the Master public key (P-256 JWK).
+The only trust root a caller passes is the Master public key (P-256 JWK). With it, a caller may pass the nomination floor (§5.4).
 
 ### 5.1 Sealer nomination
 
@@ -163,6 +163,16 @@ Signed by the sealer:
 - `verifiers`: at least one, digests unique; `source.repo` is an `https://` URL, `tag` printable ASCII, `commit` 40 or 64 lowercase hex. `revoked`: each `verifier` and `successor` is a listed verifier, they differ, and a verifier is revoked once; `reason` is trimmed text ≤ 500. `registries`, `dimensions`: digests without duplicates, in the order they were added. `logs`: `first-party.<n>` or `anchor`; a log appears once per kid, so twice while its key rotates.
 - `issued_at` is Unix seconds (Clavis types hold integers).
 - The signature is the `signature` member, over UTF-8(JCS(catalog without `signature`)), with `kid` equal to the nominated sealer's kid.
+
+### 5.4 One nomination
+
+A Master signature alone keeps every nomination the Master ever signed in the chain: after the sealer is replaced, the former sealer key and its nomination still make documents that chain. So the documents also pass three rules, checked after both signatures:
+
+- The aggregated JWKS and the catalog carry the same nomination: the canonical forms of their `sealer.payload` are equal (`trust_nomination_mismatch`).
+- The nominated sealer key is not the Master key, compared as points (`trust_nomination_master`). The Master signs nominations, never documents.
+- When the caller passes `nomination_floor` (Unix seconds: the `iat` of the newest nomination it knows), the nomination's `iat` is not below it (`trust_nomination_superseded`). Without a floor, no nomination is refused for its age.
+
+The nomination keeps `v: 1`; the floor reads the `iat` the Master signs. The Master signs each new nomination with an `iat` after the one it replaces, so the newest nomination's `iat` is the floor once it is published. The floor is not an expiry: a caller that never raises it keeps accepting a replaced nomination.
 
 ## 6. Operations
 

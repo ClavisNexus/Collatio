@@ -1,6 +1,8 @@
 //! The trust chain (FORMATS.md §5): the Master public key the caller pins → the sealer the Master
 //! nominated → the aggregated JWKS and the catalog, both signed by that sealer. Nothing else is
-//! trusted: a key is used only after this chain has checked it.
+//! trusted: a key is used only after this chain has checked it. The two documents carry one
+//! nomination, the Master never nominates itself, and a nomination older than the floor the caller
+//! passes is refused (FORMATS.md §5.4).
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -71,11 +73,15 @@ pub struct Nomination {
     pub sealer_kid: String,
     pub sealer: P256,
     pub iat: i64,
+    /// The canonical form of the signed payload, which tells two nominations apart.
+    pub payload: String,
 }
 
 #[derive(Clone, Debug)]
 pub struct Catalog {
     pub value: Value,
+    /// The nomination the catalog carries (the JWKS must carry the same one).
+    pub nomination: Nomination,
     pub issued_at: i64,
     pub registries: Vec<String>,
     pub dimensions: Vec<String>,
@@ -173,13 +179,15 @@ pub fn verify_nomination(v: &Value, master: &P256) -> Option<Nomination> {
     }
     let sealer = p256_point(str_of(jwk, "x")?, str_of(jwk, "y")?)?;
     let signature = str_of(o, "signature")?;
+    let signed = canonical(payload);
     master
-        .verify(canonical(payload).as_bytes(), signature)
+        .verify(signed.as_bytes(), signature)
         .then(|| Nomination {
             instance_id: String::from(instance_id),
             sealer_kid: String::from(sealer_kid),
             sealer,
             iat,
+            payload: signed,
         })
 }
 
@@ -458,6 +466,7 @@ pub fn verify_catalog(v: &Value, master: &P256) -> Result<Catalog, Reason> {
     }
     Ok(Catalog {
         value: v.clone(),
+        nomination,
         issued_at,
         registries,
         dimensions,
@@ -471,13 +480,48 @@ pub fn document(v: Option<&Value>) -> Result<Value, Reason> {
     json::parse(text.as_bytes()).map_err(Reason::from)
 }
 
-/// The outer `trust` member: `{ master, jwks, catalog, registries? }`.
+/// `nomination_floor`, when the caller passes one: a non-negative safe integer (Unix seconds).
+fn read_floor(o: &Object) -> Result<Option<i64>, Reason> {
+    match o.get("nomination_floor") {
+        None => Ok(None),
+        Some(f) => f
+            .as_number()
+            .and_then(Number::as_safe_integer)
+            .filter(|n| *n >= 0)
+            .map(Some)
+            .ok_or(Reason::InputMalformed),
+    }
+}
+
+/// FORMATS.md §5.4: the JWKS and the catalog carry the same nomination, the Master does not
+/// nominate itself, and the nomination is not older than the caller's floor.
+fn check_nomination(
+    jwks: &Nomination,
+    catalog: &Nomination,
+    master: &P256,
+    floor: Option<i64>,
+) -> Result<(), Reason> {
+    if jwks.payload != catalog.payload {
+        return Err(Reason::TrustNominationMismatch);
+    }
+    if jwks.sealer == *master {
+        return Err(Reason::TrustNominationMaster);
+    }
+    if floor.is_some_and(|f| jwks.iat < f) {
+        return Err(Reason::TrustNominationSuperseded);
+    }
+    Ok(())
+}
+
+/// The outer `trust` member: `{ master, jwks, catalog, registries?, nomination_floor? }`.
 pub fn read_trust(v: Option<&Value>) -> Result<Trust, Reason> {
     let o = v.and_then(Value::as_object).ok_or(Reason::InputMalformed)?;
     let master =
         parse_master(o.get("master").ok_or(Reason::InputMalformed)?).ok_or(Reason::TrustMaster)?;
+    let floor = read_floor(o)?;
     let (ns, nomination, keys) = verify_jwks(&document(o.get("jwks"))?, &master)?;
     let catalog = verify_catalog(&document(o.get("catalog"))?, &master)?;
+    check_nomination(&nomination, &catalog.nomination, &master, floor)?;
     let registries = match o.get("registries") {
         None => Vec::new(),
         Some(r) => r
