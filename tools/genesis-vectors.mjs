@@ -1113,6 +1113,88 @@ no(
   "json_duplicate_key",
 );
 
+// Batch anchors (`ledger.bundle@2`): the anchor leaf is a batch of checkpoint heads, and the
+// bundle carries the path from its checkpoint's head to the batch root.
+const bodyOf = (n) => n.slice(0, n.indexOf("\n— "));
+function headOf(log, body) {
+  const [, size, root] = body.split("\n");
+  return { type: "anchor.head@1", log, size: Number(size), root, checkpoint: hex(sha256(body)) };
+}
+const headHash = (head) => sha256(Buffer.concat([Buffer.from([0]), Buffer.from(jcs(head))]));
+const batchC = (size, root) => hex(sha256(jcs({ type: "anchor.batch@1", size, root: b64(root) })));
+/** Heads in batch order: log ID by UTF-8 bytes, then size. */
+const byLogThenSize = (a, b) => Buffer.compare(Buffer.from(a.log), Buffer.from(b.log)) || a.size - b.size;
+const otherHead = (log, size) => ({ type: "anchor.head@1", log, size, root: b64(bytes(`head root ${log} ${size}`)), checkpoint: hex(bytes(`head body ${log} ${size}`)) });
+const OTHER_HEADS = [otherHead("first-party.0", 40), otherHead(ORG_LOG, 3), otherHead(`eu1.${MANDATE_ID}`, 7), otherHead("first-party.1", 2), otherHead("eu1.0", 11)];
+/** `bundle` as `ledger.bundle@2`: its checkpoint's head batched with `others`, the batch root anchored. */
+function batched(bundle, { others = OTHER_HEADS, head = headOf(bundle.log, bodyOf(bundle.checkpoint)), anchorHost = HOST } = {}) {
+  const heads = [...others, head].sort(byLogThenSize);
+  const at = heads.indexOf(head);
+  const hashes = heads.map(headHash);
+  const c = batchC(heads.length, mth(hashes));
+  const anchorLeaves = [leafHash(hex(bytes("anchor 0"))), leafHash(hex(bytes("anchor 1"))), leafHash(hex(bytes("anchor 2"))), leafHash(c)];
+  const anchorBody = `${anchorHost}/ledger/anchor\n4\n${b64(mth(anchorLeaves))}\ntime ${IAT + 180}\n`;
+  return {
+    ...bundle,
+    type: "ledger.bundle@2",
+    anchor: {
+      index: 3,
+      checkpoint: note(anchorBody, ledgerAnchor, KEYS.anchor.kid),
+      inclusion: path(3, anchorLeaves).map(b64),
+      tsa: [{ response: b64(Buffer.from("not a token")) }],
+      batch: { index: at, size: heads.length, inclusion: path(at, hashes).map(b64) },
+    },
+  };
+}
+const batchedBundle = batched(orgBundle);
+const withBatch = (over) => ({ ...batchedBundle, anchor: { ...batchedBundle.anchor, batch: { ...batchedBundle.anchor.batch, ...over } } });
+if (batchedBundle.anchor.batch.index === 0 || batchedBundle.anchor.batch.index === OTHER_HEADS.length) throw new Error("the batched head should sit inside the batch");
+
+ok("bundle@2: a head in a batch of six", bundleCall(batchedBundle), {
+  log: ORG_LOG,
+  index: 2,
+  committed_by: IAT + 60,
+  opening: true,
+  anchor: { anchored_by: IAT + 180, tsa: 0 },
+});
+ok("bundle@2: the only head of its batch", bundleCall(batched(orgBundle, { others: [] })), { anchor: { anchored_by: IAT + 180, tsa: 0 } });
+{
+  const { opening: _o, ...noOpening } = batchedBundle;
+  ok("bundle@2: without opening", bundleCall(noOpening), { opening: false, anchor: { anchored_by: IAT + 180, tsa: 0 } });
+}
+ok("bundle@2: a first-party shard", bundleCall(batched(bundleFor("first-party.0"))), { log: "first-party.0", anchor: { anchored_by: IAT + 180, tsa: 0 } });
+no("bundle@2: another batch index", bundleCall(withBatch({ index: batchedBundle.anchor.batch.index - 1 })), "bundle_anchor");
+no("bundle@2: batch index past the batch", bundleCall(withBatch({ index: batchedBundle.anchor.batch.size })), "bundle_anchor");
+no("bundle@2: another batch size", bundleCall(withBatch({ size: batchedBundle.anchor.batch.size + 1 })), "bundle_anchor");
+no("bundle@2: batch inclusion swapped", bundleCall(withBatch({ inclusion: [...batchedBundle.anchor.batch.inclusion].reverse() })), "bundle_anchor");
+no(
+  "bundle@2: a batch of another head of the log",
+  bundleCall(batched(orgBundle, { head: { ...headOf(ORG_LOG, bodyOf(orgBundle.checkpoint)), checkpoint: hex(bytes("another body")) } })),
+  "bundle_anchor",
+);
+no("bundle@2: the head named with another log", bundleCall(batched(orgBundle, { head: headOf(`eu1.${MANDATE_ID}`, bodyOf(orgBundle.checkpoint)) })), "bundle_anchor");
+no("bundle@2: anchor on another host", bundleCall(batched(orgBundle, { anchorHost: "other.example" })), "bundle_anchor");
+no("bundle@2: a single anchor with a batch", bundleCall({ ...orgBundle, type: "ledger.bundle@2", anchor: { ...orgBundle.anchor, batch: { index: 0, size: 1, inclusion: [] } } }), "bundle_anchor");
+{
+  const { batch: _b, ...single } = batchedBundle.anchor;
+  no("bundle@1: a batch anchor read as a single one", bundleCall({ ...batchedBundle, type: "ledger.bundle@1", anchor: single }), "bundle_anchor");
+  no("bundle@2: anchor without batch", bundleCall({ ...batchedBundle, anchor: single }), "bundle_shape");
+}
+no("bundle@1: anchor with a batch", bundleCall({ ...batchedBundle, type: "ledger.bundle@1" }), "bundle_shape");
+{
+  const { anchor: _a, ...bare } = batchedBundle;
+  no("bundle@2: without anchor", bundleCall(bare), "bundle_shape");
+}
+no("bundle@2: batch with another member", bundleCall(withBatch({ root: b64(bytes("root")) })), "bundle_shape");
+{
+  const { inclusion: _i, ...partial } = batchedBundle.anchor.batch;
+  no("bundle@2: batch without inclusion", bundleCall({ ...batchedBundle, anchor: { ...batchedBundle.anchor, batch: partial } }), "bundle_shape");
+}
+no("bundle@2: batch index not an integer", bundleCall(withBatch({ index: 1.5 })), "bundle_shape");
+no("bundle@2: batch inclusion not a hash", bundleCall(withBatch({ inclusion: [b64(bytes("short", 31))] })), "bundle_shape");
+no("bundle@2: anchor with another member", bundleCall({ ...batchedBundle, anchor: { ...batchedBundle.anchor, heads: [] } }), "bundle_shape");
+no("bundle@3", bundleCall({ ...batchedBundle, type: "ledger.bundle@3" }), "bundle_shape");
+
 // The app receipt's anchor as a host checks it online: a first-party checkpoint that covers
 // index 42, then the inclusion proof from the anchor's leaf hash to that checkpoint's root.
 {
@@ -1427,6 +1509,7 @@ no("map_proof: a root the heads do not list", proofCall(proofDoc(idA, mapAt(agre
     );
     const { opening: _o, ...leafOnly } = bundle;
     no("map_root: a heads leaf without its opening", rootCall({ heads: JSON.stringify(leafOnly), root: exp.root }), "map_heads");
+    ok("map_root: heads in a ledger.bundle@2", rootCall({ heads: JSON.stringify(batched(bundle)), root: exp.root }), { map: "agreements/2", anchored_by: IAT + 180 });
   }
   no("map_root: heads of another log", rootCall(exportAt({ headsLog: `eu1.${MANDATE_ID}` }).bare()), "map_heads");
   no("map_root: a root dated after its checkpoint", rootCall(exportAt({ as_of: (IAT + 62) * 1000 }).bare()), "map_time");

@@ -60,7 +60,7 @@ FORMATS.md describes the documents.
 | `mandate_history` | `trust`, `grant` (a receipt string, holder or app), `terms`, `uses` (strings in `seq` order), `close` (string, optional) | `grant` (`type`, `mandate`, `app`, `request`, `on_behalf` or null), `terms`, `uses` (`seq`, `operation`, `at`, `totals`), `close` (`reason`, `at`, `uses`, or null) |
 | `mandate_record` | `trust`, `record` (one use or close record string), `app` (optional; the App the use's JWT must name) | `type`, `digest` (the record's digest), `grant`, `mandate`; for a use: `seq`, `use`, `operation`, `request` (the request's digest), `jwt`, `at`, `totals`; for a close: `reason`, `uses`, `last`, `at` |
 | `chain` | `trust`, `events` (skeleton strings in `seq` order), `from` (digest or null), `contents` (optional `{ seq, content }`), `snapshot` (optional string) | `actor`, `first`, `last`, `head`, `opened` (`seq`, `change`, `at`), `snapshot` (its `seq`, or null) |
-| `bundle` | `trust`, `evidence` (a `ledger.bundle@1` string) | `log`, `index`, `committed_by`, `opening`, `anchor` (`anchored_by`, `tsa`, or null) |
+| `bundle` | `trust`, `evidence` (a `ledger.bundle@1` or `ledger.bundle@2` string) | `log`, `index`, `committed_by`, `opening`, `anchor` (`anchored_by`, `tsa`, or null) |
 | `map_proof` | `trust`, `evidence` (a `map.proof@1` string), `expect_id` (optional agreement key), `at` (optional; the time asked about, Unix ms) | `log`, `map`, `key`, `seq`, `as_of`, `committed_by`, `anchored_by` (or null), `present`, `value` (the verified value, or null), `erased_since` and `swept_since` (with `before`), `state` with `thread` and `decision` (with `at`, for a series) |
 | `map_conflict` | `trust`, `first` and `second` (`map.proof@1` strings of one map), `between` (optional; `{ heads, root }` strings of roots in between) | `consistent`, `rule` (`c1`–`c5`, or null), `restored` |
 | `map_subtree` | `prefix` (`0` and `1` characters), `leaves` (`map.leaf@1` strings in key order) | `kind` (`empty`, `leaf`, `node`), `hash`, `count`, `log`, `map` (or null), `leaves` (the verified `id`, `value` and `index`) |
@@ -204,7 +204,7 @@ Reasons are only added, never renamed or reused.
 | `bundle_receipt` | The ledger receipt is for another index or leaf. |
 | `bundle_inclusion` | The inclusion proof does not lead to the checkpoint root. |
 | `bundle_opening` | The opening does not give the leaf's commitment. |
-| `bundle_anchor` | The anchor checkpoint is not the same host's `anchor` or does not include the checkpoint. |
+| `bundle_anchor` | The anchor checkpoint is not the same host's `anchor` or does not include the checkpoint (in `ledger.bundle@2`, the batch of the checkpoint's head). |
 | `map_shape` | A `map.proof@1`, one of its sides or another `{ heads, root }` does not have its shape. |
 | `map_id` | The key's `id` does not have its shape, or the root is of another map than the `id` names. |
 | `map_heads` | The heads leaf has no opening, its record is not a `map.heads@1`, or it is of another log. |
