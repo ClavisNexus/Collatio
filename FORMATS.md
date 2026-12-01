@@ -202,7 +202,7 @@ Account and Org state are chains of skeletons. A skeleton links and commits; the
 - Head leaf (`state.head@1`): c = hex(SHA-256(UTF-8(`clavis.commit.v1`) ‖ salt ‖ UTF-8(JCS({ type: "state.head@1", seq, head })))). The aggregated head (`state.heads@1`) is specified when aggregation is built, once leaves grow.
 - The `chain` operation reads `trust`, `events` (skeleton strings in `seq` order), `from` (the digest before the first skeleton, or null when it starts at 1), `contents` (optional `{ seq, content }` with content strings) and `snapshot` (optional string). It checks every signature and link, opens the contents given, and checks the snapshot against the skeleton at its `seq`.
 
-## 9. Ledger evidence bundle (`ledger.bundle@1`)
+## 9. Ledger evidence bundles (`ledger.bundle@1`, `ledger.bundle@2`)
 
 The pre-genesis bundle v1 without its JWKS copy, since trust comes from `trust`:
 
@@ -218,6 +218,25 @@ The pre-genesis bundle v1 without its JWKS copy, since trust comes from `trust`:
 - `opening`: the commitment of `{ salt, record }` (`clavis.commit.v1`) is the leaf's `c`. The record is the app's JSON (RFC 8785 numbers; repeated keys refused).
 - `anchor`: the anchor leaf `{ v: 1, c: hex(SHA-256(UTF-8(checkpoint body))) }` is in the anchor checkpoint (origin `<same host>/ledger/anchor`), and each TSA token stamps the anchor checkpoint body. A token counts when it verifies against the TSA registry at its genTime; tokens that do not verify are not counted (as now).
 - The `bundle` operation answers `committed_by` (the checkpoint time), `opening` (true when given and matching) and `anchor` (`anchored_by`, `tsa` count) or null.
+
+### 9.1 Batch anchors (`ledger.bundle@2`)
+
+When the anchor log takes one leaf per batch of checkpoints instead of one per checkpoint, the bundle is `ledger.bundle@2`: `@1` with `anchor` required and a `batch` member in it.
+
+```jsonc
+{ "type": "ledger.bundle@2", "log": "<log ID>", "leaf": { "v": 1, "c": "…" }, "index": 7,
+  "receipt": "<note>", "checkpoint": "<note>", "inclusion": ["<base64>", …],
+  "opening": { "salt": "…", "record": { … } },                                        // optional
+  "anchor": { "index": 3, "checkpoint": "<note>", "inclusion": [ … ], "tsa": [ { "response": "<base64 DER>" } ],
+              "batch": { "index": 12, "size": 480, "inclusion": ["<base64>", …] } } }
+```
+
+- Everything but the anchor leaf is checked as in `@1`. `batch` has exactly `index` (the head's position in the batch), `size` (the number of heads) and `inclusion` (standard Base64 hashes from the head up, at most 64). `@1` has no `batch`, and `@2` always has one.
+- The head of the verified checkpoint is `anchor.head@1`: `{ type, log, size, root, checkpoint }`, with `log` the bundle's, `size` and `root` lines 2 and 3 of the checkpoint body (`root` in standard Base64), and `checkpoint` the hex SHA-256 of the body. Its hash is SHA-256(0x00 ‖ UTF-8(JCS(head))), an RFC 9162 leaf.
+- The batch root is rebuilt from the head's hash with `batch.index`, `batch.size` and `batch.inclusion` as an RFC 9162 §2.1.3.2 inclusion proof (0 ≤ `index` < `size`, the proof used up exactly).
+- The anchor leaf is `{ v: 1, c }` with `c` = hex(SHA-256(UTF-8(JCS({ type: "anchor.batch@1", size: batch.size, root: <batch root, standard Base64> })))). It must be in the anchor checkpoint at `anchor.index`, as in `@1`; the anchor checkpoint's signer, host and TSA tokens are checked as in `@1`, and the answer is the same.
+- A batch that does not lead to the anchor checkpoint is refused with `bundle_anchor`; a `batch` without its members, or with others, with `bundle_shape`.
+- In the anchor log, the heads of a batch are ordered by log ID (UTF-8 bytes), then by size. The verifier does not need the order: the proof places the head.
 
 ## 10. Agreement maps
 
@@ -263,7 +282,7 @@ Times are Unix milliseconds, safe integers ≥ 0.
 
 ### 10.5 Proofs
 
-`map.proof@1`: `{ type, id, at, before? }`. `at` is `{ heads, root, path, value }`: `heads` a `ledger.bundle@1` string of the heads leaf with its opening, `root` a `map.root@1`, `value` the key's value or null. `before` is `{ heads, root }` without a path.
+`map.proof@1`: `{ type, id, at, before? }`. `at` is `{ heads, root, path, value }`: `heads` a `ledger.bundle@1` or `ledger.bundle@2` string of the heads leaf with its opening, `root` a `map.root@1`, `value` the key's value or null. `before` is `{ heads, root }` without a path.
 
 Pass the expected key as `expect_id` when looking up a specific organisation, App, subject and situation. The verifier checks that every field of this key matches the proof.
 

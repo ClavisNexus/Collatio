@@ -28,15 +28,21 @@ const MAX: u64 = 9_007_199_254_740_991;
 
 /// RFC 9162 §2.1.3.2.
 pub fn verify_inclusion(index: u64, size: u64, leaf: &Hash, proof: &[Hash], root: &Hash) -> bool {
+    root_from_inclusion(index, size, leaf, proof).is_some_and(|r| r == *root)
+}
+
+/// RFC 9162 §2.1.3.2 without the last comparison: the root that `proof` leads to from `leaf` at
+/// `index` in a tree of `size`, or `None` when the proof does not have the length that needs.
+pub fn root_from_inclusion(index: u64, size: u64, leaf: &Hash, proof: &[Hash]) -> Option<Hash> {
     if size > MAX || index >= size {
-        return false;
+        return None;
     }
     let mut fn_ = index;
     let mut sn = size.saturating_sub(1);
     let mut r = *leaf;
     for p in proof {
         if sn == 0 {
-            return false;
+            return None;
         }
         if !fn_.is_multiple_of(2) || fn_ == sn {
             r = node_hash(p, &r);
@@ -52,7 +58,7 @@ pub fn verify_inclusion(index: u64, size: u64, leaf: &Hash, proof: &[Hash], root
         fn_ /= 2;
         sn /= 2;
     }
-    sn == 0 && r == *root
+    (sn == 0).then_some(r)
 }
 
 /// RFC 9162 §2.1.4.2.

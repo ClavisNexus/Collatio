@@ -1,5 +1,7 @@
-//! The ledger evidence bundle `ledger.bundle@1` (FORMATS.md §9): a leaf, its receipt, the
-//! checkpoint that includes it, optionally the opening, and optionally the anchor with TSA tokens.
+//! The ledger evidence bundles `ledger.bundle@1` and `ledger.bundle@2` (FORMATS.md §9): a leaf,
+//! its receipt, the checkpoint that includes it, optionally the opening, and optionally the anchor
+//! with TSA tokens. In `@2` the anchor is a batch anchor: the checkpoint's head is in a batch whose
+//! root is the anchor leaf.
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -9,9 +11,11 @@ use base64ct::{Base64, Encoding};
 use crate::commit::{commitment, to_hex};
 use crate::digest::sha256;
 use crate::fields::is_org;
+use crate::jcs::canonical;
 use crate::json::{Number, Object, Value};
 use crate::ledger::leaf::{Leaf, parse_leaf};
-use crate::ledger::merkle::{Hash, verify_inclusion};
+use crate::ledger::merkle::{Hash, leaf_hash, root_from_inclusion, verify_inclusion};
+use crate::ledger::note::Checkpoint;
 use crate::logs::{Body, verify_log_note_with_body};
 use crate::reason::Reason;
 use crate::trust::{Trust, first_party_shard};
@@ -19,6 +23,9 @@ use crate::tsa::{TsaTrust, verify_time_stamp_token};
 use crate::tsa_registry::REGISTRY;
 
 pub const LEDGER_BUNDLE_1: &str = "ledger.bundle@1";
+pub const LEDGER_BUNDLE_2: &str = "ledger.bundle@2";
+const ANCHOR_HEAD_1: &str = "anchor.head@1";
+const ANCHOR_BATCH_1: &str = "anchor.batch@1";
 const MAX_PROOF: usize = 64;
 const MAX_TSA: usize = 8;
 
@@ -28,11 +35,30 @@ fn has_members(o: &Object, required: &[&str], optional: &[&str]) -> bool {
             .all(|k| required.contains(&k) || optional.contains(&k))
 }
 
-fn index_of(o: &Object) -> Option<u64> {
-    o.get("index")?
+fn uint_of(o: &Object, key: &str) -> Option<u64> {
+    o.get(key)?
         .as_number()
         .and_then(Number::as_safe_integer)
         .and_then(|n| u64::try_from(n).ok())
+}
+
+fn index_of(o: &Object) -> Option<u64> {
+    uint_of(o, "index")
+}
+
+fn uint_value(n: u64) -> Value {
+    let raw = alloc::format!("{n}");
+    #[allow(clippy::cast_precision_loss)]
+    let f = n as f64;
+    Value::Number(Number::from_parts(&raw, f))
+}
+
+fn object<const N: usize>(members: [(&str, Value); N]) -> Value {
+    let mut o = Object::default();
+    for (k, v) in members {
+        o.insert(String::from(k), v);
+    }
+    Value::Object(o)
 }
 
 fn proof(v: Option<&Value>) -> Option<Vec<Hash>> {
@@ -52,6 +78,54 @@ fn proof(v: Option<&Value>) -> Option<Vec<Hash>> {
 /// `<host>/ledger/<log>` → the host.
 fn host_of<'a>(origin: &'a str, log: &str) -> Option<&'a str> {
     origin.strip_suffix(log)?.strip_suffix("/ledger/")
+}
+
+/// Where a checkpoint's head sits in a batch anchor (`anchor.batch` of `ledger.bundle@2`).
+struct Batch {
+    index: u64,
+    size: u64,
+    inclusion: Vec<Hash>,
+}
+
+fn batch_of(v: Option<&Value>) -> Option<Batch> {
+    let o = v?.as_object()?;
+    if !has_members(o, &["index", "size", "inclusion"], &[]) {
+        return None;
+    }
+    Some(Batch {
+        index: uint_of(o, "index")?,
+        size: uint_of(o, "size")?,
+        inclusion: proof(o.get("inclusion"))?,
+    })
+}
+
+/// The leaf hash of the checkpoint's head: SHA-256(0x00 ‖ JCS(`anchor.head@1`)), with `size` and
+/// `root` from the body and `checkpoint` the hex SHA-256 of the body.
+fn head_hash(log: &str, cp: &Checkpoint, body: &str) -> Hash {
+    let head = object([
+        ("type", Value::from(ANCHOR_HEAD_1)),
+        ("log", Value::from(log)),
+        ("size", uint_value(cp.size)),
+        (
+            "root",
+            Value::from(Base64::encode_string(&cp.root).as_str()),
+        ),
+        (
+            "checkpoint",
+            Value::from(to_hex(&sha256(body.as_bytes())).as_str()),
+        ),
+    ]);
+    leaf_hash(canonical(&head).as_bytes())
+}
+
+/// The anchor leaf's `c` for a batch: hex SHA-256 of JCS(`anchor.batch@1` with its size and root).
+fn batch_c(size: u64, root: &Hash) -> String {
+    let leaf = object([
+        ("type", Value::from(ANCHOR_BATCH_1)),
+        ("size", uint_value(size)),
+        ("root", Value::from(Base64::encode_string(root).as_str())),
+    ]);
+    to_hex(&sha256(canonical(&leaf).as_bytes()))
 }
 
 #[derive(Clone, Debug)]
@@ -120,8 +194,13 @@ pub fn verify_bundle(trust: &Trust, v: &Value) -> Result<BundleOk, Reason> {
         "checkpoint",
         "inclusion",
     ];
-    if !has_members(o, &required, &["opening", "anchor"])
-        || o.get("type").and_then(Value::as_str) != Some(LEDGER_BUNDLE_1)
+    let batched = match o.get("type").and_then(Value::as_str) {
+        Some(LEDGER_BUNDLE_1) => false,
+        Some(LEDGER_BUNDLE_2) => true,
+        _ => return Err(shape),
+    };
+    // `@2` exists for the batch anchor, so it carries an anchor.
+    if !has_members(o, &required, &["opening", "anchor"]) || (batched && o.get("anchor").is_none())
     {
         return Err(shape);
     }
@@ -174,9 +253,19 @@ pub fn verify_bundle(trust: &Trust, v: &Value) -> Result<BundleOk, Reason> {
         None => None,
         Some(a) => {
             let a = a.as_object().ok_or(shape)?;
-            if !has_members(a, &["index", "checkpoint", "inclusion", "tsa"], &[]) {
+            let members: &[&str] = if batched {
+                &["index", "checkpoint", "inclusion", "tsa", "batch"]
+            } else {
+                &["index", "checkpoint", "inclusion", "tsa"]
+            };
+            if !has_members(a, members, &[]) {
                 return Err(shape);
             }
+            let batch = if batched {
+                Some(batch_of(a.get("batch")).ok_or(shape)?)
+            } else {
+                None
+            };
             let a_index = index_of(a).ok_or(shape)?;
             let a_path = proof(a.get("inclusion")).ok_or(shape)?;
             let tokens = a
@@ -194,10 +283,16 @@ pub fn verify_bundle(trust: &Trust, v: &Value) -> Result<BundleOk, Reason> {
             {
                 return Err(Reason::BundleAnchor);
             }
-            let anchor_leaf = Leaf {
-                c: to_hex(&sha256(cp_body.as_bytes())),
-                slot: None,
+            let c = match &batch {
+                None => to_hex(&sha256(cp_body.as_bytes())),
+                Some(b) => {
+                    let head = head_hash(log, &cp, cp_body);
+                    let root = root_from_inclusion(b.index, b.size, &head, &b.inclusion)
+                        .ok_or(Reason::BundleAnchor)?;
+                    batch_c(b.size, &root)
+                }
             };
+            let anchor_leaf = Leaf { c, slot: None };
             if !verify_inclusion(a_index, acp.size, &anchor_leaf.hash(), &a_path, &acp.root) {
                 return Err(Reason::BundleAnchor);
             }
